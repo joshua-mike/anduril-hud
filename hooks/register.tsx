@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, SessionRateLimit, SessionUsage, ThemeSetArgs } from 'claude-code'
 
-import type { FableReading, Gauge, Telemetry } from '../types'
+import type { FableReading, Gauge, MemoryAction, Telemetry } from '../types'
 import { makeColors } from './make-colors.js'
 import { SCENE } from './scene'
 
@@ -41,6 +41,36 @@ const LOOK: ThemeSetArgs = {
 const telemetry = atom({ plugin: 'anduril-hud', key: 'telemetry' } as const, null)
 const nowAtom = atom({ plugin: 'anduril-hud', key: 'now' } as const, 0)
 const fableAtom = atom({ plugin: 'anduril-hud', key: 'fable' } as const, null)
+const memoryAtom = atom({ plugin: 'anduril-hud', key: 'memory' } as const, null)
+
+// ── Graph memory feed ────────────────────────────────────────────────────────
+// A local graph memory writes its last action to one small file and overwrites it on each action.
+// No file means no graph memory on this machine, and the band shows no MEMORY item.
+const READ_MEMORY_EVERY_MS = 15_000
+
+function asMemoryAction(text: string): MemoryAction | null {
+  try {
+    const r = JSON.parse(text) as Partial<MemoryAction>
+    return typeof r.text === 'string' && typeof r.when === 'string' && typeof r.at === 'number'
+      ? { text: r.text, when: r.when, at: r.at }
+      : null
+  } catch {
+    return null
+  }
+}
+
+async function readMemoryFile($: EngineInterface) {
+  try {
+    const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
+    if (!home) return
+    const r = asMemoryAction(String(await $.fs.read(`${home}/.claude/graph-memory/last_action.json`)))
+    if (!r) return
+    const prev = await read($, memoryAtom)
+    if (!prev || prev.at !== r.at || prev.text !== r.text) await update($, memoryAtom, () => r)
+  } catch {
+    // no file: no graph memory on this machine, or no action yet
+  }
+}
 
 // ── Fable feed ───────────────────────────────────────────────────────────────
 // Protections:
@@ -219,11 +249,13 @@ export const register: Register = on => {
     }
     await poll()
     await readFableFile($)
+    await readMemoryFile($)
     stop?.()
     const timers = [
       $.clock.every(2000, () => void poll()),
       $.clock.every(FETCH_EVERY_MS, () => void fetchFable($)),
       $.clock.every(READ_FILE_EVERY_MS, () => void readFableFile($)),
+      $.clock.every(READ_MEMORY_EVERY_MS, () => void readMemoryFile($)),
     ]
     stop = () => timers.forEach(timer => timer.cancel())
 
@@ -263,6 +295,7 @@ export const register: Register = on => {
     const t = await read($, telemetry)
     const now = await read($, nowAtom)
     const fable = await read($, fableAtom)
+    const memory = await read($, memoryAtom)
     const fableP = fable?.percent ?? t?.fable?.percent
     const ageMin = fable && now ? Math.floor((now - fable.fetchedAt) / 60000) : 0
     const age = ageMin >= 5 ? (ageMin >= 120 ? ` ${Math.floor(ageMin / 60)}H OLD` : ` ${ageMin}M OLD`) : ''
@@ -318,6 +351,17 @@ export const register: Register = on => {
         {Meter({ name: "5H", p: t?.fiveHour?.percent, detail: countdown(t?.fiveHour?.resetsAt, now) })}
         {Meter({ name: "WEEK", p: t?.weekly?.percent, detail: countdown(t?.weekly?.resetsAt, now) })}
         {Meter({ name: "FABLE", p: fableP, detail: fableDetail })}
+        {memory ? (
+          <Box flexDirection="row" gap={1} alignItems="center">
+            {Label({ children: 'MEMORY' })}
+            <Text mono size="caption" color="#ffffff" wrap="truncate-end">
+              {memory.text}
+            </Text>
+            <Text mono size="caption" color={ASH}>
+              {memory.when}
+            </Text>
+          </Box>
+        ) : null}
       </Box>
     )
   })

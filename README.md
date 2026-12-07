@@ -20,6 +20,7 @@ A Claude Code mod for the desktop app: a stark black and link-blue defense-tech 
   | `5H` | the 5-hour usage window |
   | `WEEK` | the weekly limit across all models |
   | `FABLE` | the weekly Fable allowance (see below) |
+  | `MEMORY` | the last action of a local graph memory, from `~/.claude/graph-memory/last_action.json`, read every 15 seconds. No file, no item |
 
   Bars are blue, amber from 70%, red from 90%. Each limit shows a countdown to its reset.
 
